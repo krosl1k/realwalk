@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 final class Poser {
-    private static final class State { float age, run, gun, crouch, air; Guns.Type last = Guns.Type.RIFLE; }
+    private static final class State { float age, run, gun, crouch, air, climb, fist; Guns.Type last = Guns.Type.RIFLE; }
     private static final Map<EntityPlayer, State> STATES = new WeakHashMap<>();
 
     /** Вызывается после ванильной позы и поверх неё. */
@@ -85,8 +85,78 @@ final class Poser {
         m.bipedRightLeg.rotationPointZ = m.bipedLeftLeg.rotationPointZ = 0.1F + MathHelper.sin(lean) * 12F;
         m.bipedRightLeg.rotationPointY = m.bipedLeftLeg.rotationPointY = hipY;
 
-        if (m.swingProgress > 0F && s.gun < 0.5F) strike(m, j, p);
+        boolean emptyHand = p.getHeldItemMainhand().isEmpty() && p.getHeldItemOffhand().isEmpty();
+        boolean punching = emptyHand && (p.isSwingInProgress || m.swingProgress > 0F);
+        // стойка держится ещё немного после удара, чтобы руки не дёргались между ударами
+        s.fist = approach(s.fist, punching ? 1F : 0F, dt * (punching ? 0.35F : 0.08F));
+        if (!emptyHand) s.fist = 0F;
+
+        boolean climbing = isClimbing(p);
+        s.climb = approach(s.climb, climbing ? 1F : 0F, dt * 0.25F);
+
+        if (s.fist > 0F) punch(m, j, p, s.fist, pitchDeg);
+        else if (m.swingProgress > 0F && s.gun < 0.5F) strike(m, j, p);
         if (s.gun > 0F) holdGun(m, j, p, s, step * amount, age, yawDeg, pitchDeg);
+        if (s.climb > 0F) climb(m, j, p, s.climb, age);
+    }
+
+    static boolean isClimbing(EntityPlayer p) {
+        return p.isOnLadder() && !p.onGround && !p.capabilities.isFlying;
+    }
+
+    /** Кулачный удар: руки у подбородка, бьющая выпрямляется вперёд, корпус доворачивается. */
+    private static void punch(ModelBiped m, Joints j, EntityPlayer p, float w, float pitchDeg) {
+        boolean right = p.getPrimaryHand() == EnumHandSide.RIGHT;
+        float side = right ? 1F : -1F;
+        ModelRenderer arm = right ? m.bipedRightArm : m.bipedLeftArm;
+        ModelRenderer other = right ? m.bipedLeftArm : m.bipedRightArm;
+        ModelRenderer elbow = right ? j.rightElbow : j.leftElbow;
+        ModelRenderer otherElbow = right ? j.leftElbow : j.rightElbow;
+
+        float sp = m.swingProgress;
+        float hit = MathHelper.sin(MathHelper.sqrt(sp) * (float) Math.PI);
+        float pitch = pitchDeg * 0.017453292F;
+
+        float twist = m.bipedBody.rotateAngleY - side * 0.45F * hit * w;
+        m.bipedBody.rotateAngleY = twist;
+        m.bipedRightArm.rotationPointX = -MathHelper.cos(twist) * 5F;
+        m.bipedRightArm.rotationPointZ = MathHelper.sin(twist) * 5F;
+        m.bipedLeftArm.rotationPointX = MathHelper.cos(twist) * 5F;
+        m.bipedLeftArm.rotationPointZ = -MathHelper.sin(twist) * 5F;
+
+        blend(arm, lerp(-0.55F, -1.5708F + pitch, hit), lerp(-side * 0.35F, -side * 0.15F, hit), w);
+        blend(other, -0.65F, side * 0.45F, w);
+        elbow.rotateAngleX = lerp(elbow.rotateAngleX, lerp(-1.95F, -0.05F, hit), w);
+        otherElbow.rotateAngleX = lerp(otherElbow.rotateAngleX, -1.95F, w);
+    }
+
+    /** Лестница: руки и ноги перехватываются по диагонали в такт высоте. */
+    private static void climb(ModelBiped m, Joints j, EntityPlayer p, float w, float age) {
+        double partial = MathHelper.clamp(age - p.ticksExisted, 0F, 1F);
+        float phase = (float) ((p.prevPosY + (p.posY - p.prevPosY) * partial) * 4.0);
+        float a = 0.5F + 0.5F * MathHelper.sin(phase); // 1 = правая рука наверху
+        float b = 1F - a;
+
+        m.bipedBody.rotateAngleX = lerp(m.bipedBody.rotateAngleX, 0F, w);
+        m.bipedBody.rotateAngleY = lerp(m.bipedBody.rotateAngleY, 0F, w);
+        m.bipedBody.rotationPointY = lerp(m.bipedBody.rotationPointY, 0F, w);
+        m.bipedHead.rotationPointY = lerp(m.bipedHead.rotationPointY, 0F, w);
+        m.bipedRightArm.rotationPointX = -5F;
+        m.bipedLeftArm.rotationPointX = 5F;
+        m.bipedRightArm.rotationPointZ = m.bipedLeftArm.rotationPointZ = 0F;
+        m.bipedRightLeg.rotationPointZ = m.bipedLeftLeg.rotationPointZ = 0.1F;
+        m.bipedRightLeg.rotationPointY = m.bipedLeftLeg.rotationPointY = 12F;
+        m.bipedHead.rotateAngleY = MathHelper.clamp(m.bipedHead.rotateAngleY, -1.3F, 1.3F);
+
+        blend(m.bipedRightArm, -1.7F - 0.9F * a, 0F, w);
+        blend(m.bipedLeftArm, -1.7F - 0.9F * b, 0F, w);
+        j.rightElbow.rotateAngleX = lerp(j.rightElbow.rotateAngleX, -1.3F + 1.0F * a, w);
+        j.leftElbow.rotateAngleX = lerp(j.leftElbow.rotateAngleX, -1.3F + 1.0F * b, w);
+
+        m.bipedRightLeg.rotateAngleX = lerp(m.bipedRightLeg.rotateAngleX, -0.15F - 1.0F * b, w);
+        m.bipedLeftLeg.rotateAngleX = lerp(m.bipedLeftLeg.rotateAngleX, -0.15F - 1.0F * a, w);
+        j.rightKnee.rotateAngleX = lerp(j.rightKnee.rotateAngleX, 0.25F + 1.35F * b, w);
+        j.leftKnee.rotateAngleX = lerp(j.leftKnee.rotateAngleX, 0.25F + 1.35F * a, w);
     }
 
     /** Удар и ломание блока: замах с согнутым локтем, затем разгибание. */
